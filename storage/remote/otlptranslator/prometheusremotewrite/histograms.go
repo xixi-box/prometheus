@@ -103,9 +103,6 @@ func exponentialToNativeHistogram(p pmetric.ExponentialHistogramDataPoint, tempo
 		scale = histogram.ExponentialSchemaMax
 	}
 
-	pSpans, pDeltas := convertBucketsLayout(p.Positive().BucketCounts().AsRaw(), p.Positive().Offset(), scaleDown, true)
-	nSpans, nDeltas := convertBucketsLayout(p.Negative().BucketCounts().AsRaw(), p.Negative().Offset(), scaleDown, true)
-
 	// The counter reset detection must be compatible with Prometheus to
 	// safely set ResetHint to NO. This is not ensured currently.
 	// Sending a sample that triggers counter reset but with ResetHint==NO
@@ -127,25 +124,22 @@ func exponentialToNativeHistogram(p pmetric.ExponentialHistogramDataPoint, tempo
 	h := &histogram.Histogram{
 		CounterResetHint: resetHint,
 		Schema:           scale,
-		ZeroThreshold:    p.ZeroThreshold(),
-		ZeroCount:        p.ZeroCount(),
-		PositiveSpans:    pSpans,
-		PositiveBuckets:  pDeltas,
-		NegativeSpans:    nSpans,
-		NegativeBuckets:  nDeltas,
 	}
-
 	if p.Flags().NoRecordedValue() {
 		h.Sum = math.Float64frombits(value.StaleNaN)
-		h.Count = value.StaleNaN
-	} else {
-		if p.HasSum() {
-			h.Sum = p.Sum()
-		}
-		h.Count = p.Count()
-		if p.Count() == 0 && h.Sum != 0 {
-			annots.Add(newCategorizedWarningf(WarningCategoryHistogramZeroCountNonZeroSum, "exponential histogram data point has zero count, but non-zero sum: %f", h.Sum))
-		}
+		return h, annots, nil
+	}
+
+	h.ZeroThreshold = p.ZeroThreshold()
+	h.ZeroCount = p.ZeroCount()
+	h.PositiveSpans, h.PositiveBuckets = convertBucketsLayout(p.Positive().BucketCounts().AsRaw(), p.Positive().Offset(), scaleDown, true)
+	h.NegativeSpans, h.NegativeBuckets = convertBucketsLayout(p.Negative().BucketCounts().AsRaw(), p.Negative().Offset(), scaleDown, true)
+	if p.HasSum() {
+		h.Sum = p.Sum()
+	}
+	h.Count = p.Count()
+	if h.Count == 0 && h.Sum != 0 {
+		annots.Add(newCategorizedWarningf(WarningCategoryHistogramZeroCountNonZeroSum, "exponential histogram data point has zero count, but non-zero sum: %f", h.Sum))
 	}
 	return h, annots, nil
 }
@@ -301,11 +295,6 @@ func (c *PrometheusConverter) addCustomBucketsHistogramDataPoints(
 func explicitHistogramToCustomBucketsHistogram(p pmetric.HistogramDataPoint, temporality pmetric.AggregationTemporality) (*histogram.Histogram, annotations.Annotations, error) {
 	var annots annotations.Annotations
 
-	buckets := p.BucketCounts().AsRaw()
-	offset := getBucketOffset(buckets)
-	bucketCounts := buckets[offset:]
-	positiveSpans, positiveDeltas := convertBucketsLayout(bucketCounts, int32(offset), 0, false)
-
 	// The counter reset detection must be compatible with Prometheus to
 	// safely set ResetHint to NO. This is not ensured currently.
 	// Sending a sample that triggers counter reset but with ResetHint==NO
@@ -325,32 +314,32 @@ func explicitHistogramToCustomBucketsHistogram(p pmetric.HistogramDataPoint, tem
 		resetHint = histogram.GaugeType
 	}
 
-	// TODO(carrieedwards): Add setting to limit maximum bucket count
 	h := &histogram.Histogram{
 		CounterResetHint: resetHint,
 		Schema:           histogram.CustomBucketsSchema,
-		PositiveSpans:    positiveSpans,
-		PositiveBuckets:  positiveDeltas,
-		// Note: OTel explicit histograms have an implicit +Inf bucket, which has a lower bound
-		// of the last element in the explicit_bounds array.
-		// This is similar to the custom_values array in native histograms with custom buckets.
-		// Because of this shared property, the OTel explicit histogram's explicit_bounds array
-		// can be mapped directly to the custom_values array.
-		// See: https://github.com/open-telemetry/opentelemetry-proto/blob/d7770822d70c7bd47a6891fc9faacc66fc4af3d3/opentelemetry/proto/metrics/v1/metrics.proto#L469
-		CustomValues: p.ExplicitBounds().AsRaw(),
 	}
-
 	if p.Flags().NoRecordedValue() {
 		h.Sum = math.Float64frombits(value.StaleNaN)
-		h.Count = value.StaleNaN
-	} else {
-		if p.HasSum() {
-			h.Sum = p.Sum()
-		}
-		h.Count = p.Count()
-		if p.Count() == 0 && h.Sum != 0 {
-			annots.Add(newCategorizedWarningf(WarningCategoryHistogramZeroCountNonZeroSum, "histogram data point has zero count, but non-zero sum: %f", h.Sum))
-		}
+		return h, annots, nil
+	}
+
+	// TODO(carrieedwards): Add setting to limit maximum bucket count.
+	buckets := p.BucketCounts().AsRaw()
+	offset := getBucketOffset(buckets)
+	h.PositiveSpans, h.PositiveBuckets = convertBucketsLayout(buckets[offset:], int32(offset), 0, false)
+	// Note: OTel explicit histograms have an implicit +Inf bucket, which has a lower bound
+	// of the last element in the explicit_bounds array.
+	// This is similar to the custom_values array in native histograms with custom buckets.
+	// Because of this shared property, the OTel explicit histogram's explicit_bounds array
+	// can be mapped directly to the custom_values array.
+	// See: https://github.com/open-telemetry/opentelemetry-proto/blob/d7770822d70c7bd47a6891fc9faacc66fc4af3d3/opentelemetry/proto/metrics/v1/metrics.proto#L469
+	h.CustomValues = p.ExplicitBounds().AsRaw()
+	if p.HasSum() {
+		h.Sum = p.Sum()
+	}
+	h.Count = p.Count()
+	if h.Count == 0 && h.Sum != 0 {
+		annots.Add(newCategorizedWarningf(WarningCategoryHistogramZeroCountNonZeroSum, "histogram data point has zero count, but non-zero sum: %f", h.Sum))
 	}
 	return h, annots, nil
 }

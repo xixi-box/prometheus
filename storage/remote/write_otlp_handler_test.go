@@ -47,6 +47,7 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/metadata"
 	"github.com/prometheus/prometheus/model/timestamp"
+	"github.com/prometheus/prometheus/model/value"
 	"github.com/prometheus/prometheus/storage"
 	"github.com/prometheus/prometheus/tsdb"
 	"github.com/prometheus/prometheus/util/teststorage"
@@ -260,6 +261,76 @@ func TestOTLPWriteHandler(t *testing.T) {
 			teststorage.RequireEqual(t, expectedSamples, appendable.ResultSamples())
 		})
 	}
+
+	t.Run("native histogram staleness markers", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			build func(pmetric.Metric)
+			want  histogram.Histogram
+		}{
+			{
+				name: "custom buckets with invalid bounds",
+				build: func(m pmetric.Metric) {
+					h := m.SetEmptyHistogram()
+					h.SetAggregationTemporality(pmetric.AggregationTemporalityCumulative)
+					p := h.DataPoints().AppendEmpty()
+					p.SetTimestamp(pcommon.NewTimestampFromTime(ts))
+					p.SetFlags(pmetric.DefaultDataPointFlags.WithNoRecordedValue(true))
+					p.SetCount(3)
+					p.SetSum(6)
+					p.ExplicitBounds().FromRaw([]float64{1, 1})
+					p.BucketCounts().FromRaw([]uint64{1, 0, 2})
+				},
+				want: histogram.Histogram{Schema: histogram.CustomBucketsSchema},
+			},
+			{
+				name: "delta exponential",
+				build: func(m pmetric.Metric) {
+					h := m.SetEmptyExponentialHistogram()
+					h.SetAggregationTemporality(pmetric.AggregationTemporalityDelta)
+					p := h.DataPoints().AppendEmpty()
+					p.SetTimestamp(pcommon.NewTimestampFromTime(ts))
+					p.SetFlags(pmetric.DefaultDataPointFlags.WithNoRecordedValue(true))
+					p.SetScale(histogram.ExponentialSchemaMax + 1)
+					p.SetCount(6)
+					p.SetSum(2)
+					p.SetZeroCount(1)
+					p.SetZeroThreshold(0.01)
+					p.Positive().BucketCounts().FromRaw([]uint64{3})
+					p.Negative().BucketCounts().FromRaw([]uint64{2})
+				},
+				want: histogram.Histogram{Schema: histogram.ExponentialSchemaMax, CounterResetHint: histogram.GaugeType},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				request := pmetricotlp.NewExportRequest()
+				m := request.Metrics().ResourceMetrics().AppendEmpty().ScopeMetrics().AppendEmpty().Metrics().AppendEmpty()
+				m.SetName("test_histogram")
+				tc.build(m)
+				payload, err := request.MarshalProto()
+				require.NoError(t, err)
+
+				db, err := tsdb.Open(t.TempDir(), nil, nil, tsdb.DefaultOptions(), nil)
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, db.Close()) })
+				appendable := teststorage.NewAppendable().Then(db)
+				handler := NewOTLPWriteHandler(slog.New(slog.DiscardHandler), prometheus.NewRegistry(), appendable, func() config.Config {
+					return config.Config{OTLPConfig: config.OTLPConfig{ConvertHistogramsToNHCB: true}}
+				}, OTLPOptions{NativeDelta: true})
+				recorder := httptest.NewRecorder()
+				handler.ServeHTTP(recorder, newOTLPWriteHandlerRequest(payload))
+				require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+
+				samples := appendable.ResultSamples()
+				require.Len(t, samples, 1)
+				require.NotNil(t, samples[0].H)
+				got := *samples[0].H
+				require.Equal(t, value.StaleNaN, math.Float64bits(got.Sum))
+				got.Sum = 0 // Compare the remaining fields separately because NaN does not equal itself.
+				require.Equal(t, tc.want, got)
+			})
+		}
+	})
 
 	t.Run("translation warnings metric", func(t *testing.T) {
 		newExporter := func() *rwExporter {
