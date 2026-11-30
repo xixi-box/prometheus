@@ -513,6 +513,7 @@ func TestExponentialToNativeHistogram(t *testing.T) {
 		exponentialHist func() pmetric.ExponentialHistogramDataPoint
 		wantNativeHist  func() *histogram.Histogram
 		wantErrMessage  string
+		wantDropped     bool
 	}{
 		{
 			name: "convert exp. to native histogram",
@@ -609,7 +610,7 @@ func TestExponentialToNativeHistogram(t *testing.T) {
 			},
 		},
 		{
-			name: "convert exp. to native histogram with no sum",
+			name: "drop exponential histogram with no sum",
 			exponentialHist: func() pmetric.ExponentialHistogramDataPoint {
 				pt := pmetric.NewExponentialHistogramDataPoint()
 				pt.SetStartTimestamp(pcommon.NewTimestampFromTime(time.UnixMilli(100)))
@@ -627,24 +628,14 @@ func TestExponentialToNativeHistogram(t *testing.T) {
 
 				return pt
 			},
-			wantNativeHist: func() *histogram.Histogram {
-				return &histogram.Histogram{
-					Count:           4,
-					Schema:          1,
-					ZeroThreshold:   0,
-					ZeroCount:       1,
-					NegativeSpans:   []histogram.Span{{Offset: 2, Length: 2}},
-					NegativeBuckets: []int64{1, 0},
-					PositiveSpans:   []histogram.Span{{Offset: 2, Length: 2}},
-					PositiveBuckets: []int64{1, 0},
-				}
-			},
+			wantDropped: true,
 		},
 		{
 			name: "invalid negative scale",
 			exponentialHist: func() pmetric.ExponentialHistogramDataPoint {
 				pt := pmetric.NewExponentialHistogramDataPoint()
 				pt.SetScale(-10)
+				pt.SetSum(0)
 				return pt
 			},
 			wantErrMessage: "cannot convert exponential to native histogram." +
@@ -754,6 +745,11 @@ func TestExponentialToNativeHistogram(t *testing.T) {
 			}
 
 			require.NoError(t, err)
+			if tt.wantDropped {
+				require.Nil(t, got)
+				require.Equal(t, map[WarningCategory]int{WarningCategoryHistogramMissingSum: 1}, CountWarningsByCategory(annots))
+				return
+			}
 			require.Empty(t, annots)
 			require.Equal(t, tt.wantNativeHist(), got)
 			validateNativeHistogramCount(t, got)
@@ -839,6 +835,7 @@ func TestPrometheusConverter_addExponentialHistogramDataPoints(t *testing.T) {
 
 				pt := metric.ExponentialHistogram().DataPoints().AppendEmpty()
 				pt.SetCount(7)
+				pt.SetSum(0)
 				pt.SetScale(1)
 				pt.Positive().SetOffset(-1)
 				pt.Positive().BucketCounts().FromRaw([]uint64{4, 2})
@@ -847,6 +844,7 @@ func TestPrometheusConverter_addExponentialHistogramDataPoints(t *testing.T) {
 
 				pt = metric.ExponentialHistogram().DataPoints().AppendEmpty()
 				pt.SetCount(4)
+				pt.SetSum(0)
 				pt.SetScale(1)
 				pt.Positive().SetOffset(-1)
 				pt.Positive().BucketCounts().FromRaw([]uint64{4, 2, 1})
@@ -907,6 +905,7 @@ func TestPrometheusConverter_addExponentialHistogramDataPoints(t *testing.T) {
 
 				pt := metric.ExponentialHistogram().DataPoints().AppendEmpty()
 				pt.SetCount(7)
+				pt.SetSum(0)
 				pt.SetScale(1)
 				pt.Positive().SetOffset(-1)
 				pt.Positive().BucketCounts().FromRaw([]uint64{4, 2})
@@ -959,6 +958,7 @@ func TestPrometheusConverter_addExponentialHistogramDataPoints(t *testing.T) {
 
 				pt := metric.ExponentialHistogram().DataPoints().AppendEmpty()
 				pt.SetCount(7)
+				pt.SetSum(0)
 				pt.SetScale(1)
 				pt.Positive().SetOffset(-1)
 				pt.Positive().BucketCounts().FromRaw([]uint64{4, 2})
@@ -967,6 +967,7 @@ func TestPrometheusConverter_addExponentialHistogramDataPoints(t *testing.T) {
 
 				pt = metric.ExponentialHistogram().DataPoints().AppendEmpty()
 				pt.SetCount(4)
+				pt.SetSum(0)
 				pt.SetScale(1)
 				pt.Positive().SetOffset(-1)
 				pt.Positive().BucketCounts().FromRaw([]uint64{4, 2, 1})
@@ -1032,6 +1033,7 @@ func TestPrometheusConverter_addExponentialHistogramDataPoints(t *testing.T) {
 
 				pt := metric.ExponentialHistogram().DataPoints().AppendEmpty()
 				pt.SetCount(7)
+				pt.SetSum(0)
 				pt.SetScale(1)
 				pt.Positive().SetOffset(-1)
 				pt.Positive().BucketCounts().FromRaw([]uint64{4, 2})
@@ -1040,6 +1042,7 @@ func TestPrometheusConverter_addExponentialHistogramDataPoints(t *testing.T) {
 
 				pt = metric.ExponentialHistogram().DataPoints().AppendEmpty()
 				pt.SetCount(4)
+				pt.SetSum(0)
 				pt.SetScale(1)
 				pt.Negative().SetOffset(-1)
 				pt.Negative().BucketCounts().FromRaw([]uint64{4, 2, 1})
@@ -1276,6 +1279,7 @@ func TestHistogramToCustomBucketsHistogram(t *testing.T) {
 		hist           func() pmetric.HistogramDataPoint
 		wantNativeHist func() *histogram.Histogram
 		wantErrMessage string
+		wantDropped    bool
 	}{
 		{
 			name: "convert hist to custom buckets hist",
@@ -1302,7 +1306,7 @@ func TestHistogramToCustomBucketsHistogram(t *testing.T) {
 			},
 		},
 		{
-			name: "convert hist to custom buckets hist with no sum",
+			name: "drop histogram with no sum during custom buckets conversion",
 			hist: func() pmetric.HistogramDataPoint {
 				pt := pmetric.NewHistogramDataPoint()
 				pt.SetStartTimestamp(pcommon.NewTimestampFromTime(time.UnixMilli(100)))
@@ -1313,15 +1317,7 @@ func TestHistogramToCustomBucketsHistogram(t *testing.T) {
 				pt.ExplicitBounds().FromRaw([]float64{0, 1})
 				return pt
 			},
-			wantNativeHist: func() *histogram.Histogram {
-				return &histogram.Histogram{
-					Count:           4,
-					Schema:          -53,
-					PositiveSpans:   []histogram.Span{{Offset: 0, Length: 2}},
-					PositiveBuckets: []int64{2, 0},
-					CustomValues:    []float64{0, 1},
-				}
-			},
+			wantDropped: true,
 		},
 	}
 	for _, tt := range tests {
@@ -1334,6 +1330,11 @@ func TestHistogramToCustomBucketsHistogram(t *testing.T) {
 			}
 
 			require.NoError(t, err)
+			if tt.wantDropped {
+				require.Nil(t, got)
+				require.Equal(t, map[WarningCategory]int{WarningCategoryHistogramMissingSum: 1}, CountWarningsByCategory(annots))
+				return
+			}
 			require.Empty(t, annots)
 			require.Equal(t, tt.wantNativeHist(), got)
 			validateNativeHistogramCount(t, got)

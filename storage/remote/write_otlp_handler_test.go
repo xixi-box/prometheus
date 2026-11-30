@@ -27,6 +27,7 @@ import (
 	"reflect"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -47,6 +48,7 @@ import (
 	"github.com/prometheus/prometheus/model/labels"
 	"github.com/prometheus/prometheus/model/metadata"
 	"github.com/prometheus/prometheus/model/timestamp"
+	"github.com/prometheus/prometheus/model/value"
 	"github.com/prometheus/prometheus/storage"
 	"github.com/prometheus/prometheus/tsdb"
 	"github.com/prometheus/prometheus/util/teststorage"
@@ -379,6 +381,92 @@ func TestOTLPWriteHandler(t *testing.T) {
 				samples := appendable.ResultSamples()
 				require.Len(t, samples, 1)
 				require.Equal(t, "healthy_metric", samples[0].L.Get(labels.MetricName))
+			})
+		}
+	})
+
+	t.Run("native histogram missing sum", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			exponential bool
+		}{
+			{name: "custom buckets"},
+			{name: "exponential", exponential: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				request := pmetricotlp.NewExportRequest()
+				m := request.Metrics().ResourceMetrics().AppendEmpty().ScopeMetrics().AppendEmpty().Metrics().AppendEmpty()
+				m.SetName("test_histogram")
+				if tc.exponential {
+					m.SetEmptyExponentialHistogram().SetAggregationTemporality(pmetric.AggregationTemporalityCumulative)
+				} else {
+					m.SetEmptyHistogram().SetAggregationTemporality(pmetric.AggregationTemporalityCumulative)
+				}
+
+				for i, point := range []struct {
+					hasSum bool
+					sum    float64
+					stale  bool
+				}{
+					{hasSum: true}, // An explicitly recorded zero sum.
+					{},             // Missing sum with a recorded observation.
+					{hasSum: true, sum: 2},
+					{stale: true},
+				} {
+					var dp interface {
+						SetTimestamp(pcommon.Timestamp)
+						SetCount(uint64)
+						SetSum(float64)
+						SetFlags(pmetric.DataPointFlags)
+					}
+					if tc.exponential {
+						p := m.ExponentialHistogram().DataPoints().AppendEmpty()
+						p.Positive().BucketCounts().FromRaw([]uint64{1})
+						dp = p
+					} else {
+						p := m.Histogram().DataPoints().AppendEmpty()
+						p.ExplicitBounds().FromRaw([]float64{2})
+						p.BucketCounts().FromRaw([]uint64{1, 0})
+						dp = p
+					}
+					dp.SetTimestamp(pcommon.NewTimestampFromTime(ts.Add(time.Duration(i) * time.Millisecond)))
+					dp.SetCount(1)
+					if point.hasSum {
+						dp.SetSum(point.sum)
+					}
+					if point.stale {
+						dp.SetFlags(pmetric.DefaultDataPointFlags.WithNoRecordedValue(true))
+					}
+				}
+
+				payload, err := request.MarshalProto()
+				require.NoError(t, err)
+				appendable := teststorage.NewAppendable()
+				reg := prometheus.NewRegistry()
+				handler := NewOTLPWriteHandler(slog.New(slog.DiscardHandler), reg, appendable, func() config.Config {
+					return config.Config{OTLPConfig: config.OTLPConfig{ConvertHistogramsToNHCB: !tc.exponential}}
+				}, OTLPOptions{})
+				recorder := httptest.NewRecorder()
+				handler.ServeHTTP(recorder, newOTLPWriteHandlerRequest(payload))
+				require.Equal(t, http.StatusOK, recorder.Code)
+
+				samples := appendable.ResultSamples()
+				for _, s := range samples {
+					require.NotEqual(t, ts.UnixMilli()+1, s.T, "unexpected stored histogram with an unset sum: %s", s)
+				}
+				require.Len(t, samples, 3)
+				for i, offset := range []int64{0, 2, 3} {
+					require.Equal(t, ts.UnixMilli()+offset, samples[i].T)
+					require.NotNil(t, samples[i].H)
+				}
+				require.Equal(t, 0.0, samples[0].H.Sum)
+				require.Equal(t, 2.0, samples[1].H.Sum)
+				require.True(t, value.IsStaleNaN(samples[2].H.Sum))
+				require.NoError(t, testutil.GatherAndCompare(reg, strings.NewReader(`
+# HELP prometheus_api_otlp_translation_warnings_total The total number of warnings produced while translating OTLP metrics to the Prometheus model, by category.
+# TYPE prometheus_api_otlp_translation_warnings_total counter
+prometheus_api_otlp_translation_warnings_total{category="histogram_missing_sum"} 1
+`), "prometheus_api_otlp_translation_warnings_total"))
 			})
 		}
 	})

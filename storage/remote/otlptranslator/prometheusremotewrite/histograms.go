@@ -54,6 +54,9 @@ func (c *PrometheusConverter) addExponentialHistogramDataPoints(
 		if err != nil {
 			return annots, err
 		}
+		if hp == nil {
+			continue
+		}
 
 		lbls, err := c.createAttributes(
 			pt.Attributes(),
@@ -87,9 +90,13 @@ func (c *PrometheusConverter) addExponentialHistogramDataPoints(
 }
 
 // exponentialToNativeHistogram translates an OTel Exponential Histogram data point
-// to a Prometheus Native Histogram.
+// to a Prometheus Native Histogram. A dropped data point returns a nil histogram and a warning.
 func exponentialToNativeHistogram(p pmetric.ExponentialHistogramDataPoint, temporality pmetric.AggregationTemporality) (*histogram.Histogram, annotations.Annotations, error) {
 	var annots annotations.Annotations
+	if !p.Flags().NoRecordedValue() && !p.HasSum() {
+		annots.Add(newCategorizedWarningf(WarningCategoryHistogramMissingSum, "exponential histogram data point has no sum and was dropped"))
+		return nil, annots, nil
+	}
 	scale := p.Scale()
 	if scale < histogram.ExponentialSchemaMin {
 		return nil, annots,
@@ -139,9 +146,7 @@ func exponentialToNativeHistogram(p pmetric.ExponentialHistogramDataPoint, tempo
 		h.Sum = math.Float64frombits(value.StaleNaN)
 		h.Count = value.StaleNaN
 	} else {
-		if p.HasSum() {
-			h.Sum = p.Sum()
-		}
+		h.Sum = p.Sum()
 		h.Count = p.Count()
 		if p.Count() == 0 && h.Sum != 0 {
 			annots.Add(newCategorizedWarningf(WarningCategoryHistogramZeroCountNonZeroSum, "exponential histogram data point has zero count, but non-zero sum: %f", h.Sum))
@@ -267,6 +272,9 @@ func (c *PrometheusConverter) addCustomBucketsHistogramDataPoints(
 		if err != nil {
 			return annots, err
 		}
+		if hp == nil {
+			continue
+		}
 
 		lbls, err := c.createAttributes(
 			pt.Attributes(),
@@ -298,8 +306,14 @@ func (c *PrometheusConverter) addCustomBucketsHistogramDataPoints(
 	return annots, nil
 }
 
+// explicitHistogramToCustomBucketsHistogram translates an OTel Histogram data point
+// to a Prometheus NHCB. A dropped data point returns a nil histogram and a warning.
 func explicitHistogramToCustomBucketsHistogram(p pmetric.HistogramDataPoint, temporality pmetric.AggregationTemporality) (*histogram.Histogram, annotations.Annotations, error) {
 	var annots annotations.Annotations
+	if !p.Flags().NoRecordedValue() && !p.HasSum() {
+		annots.Add(newCategorizedWarningf(WarningCategoryHistogramMissingSum, "explicit histogram data point has no sum and was dropped during native histogram conversion"))
+		return nil, annots, nil
+	}
 
 	buckets := p.BucketCounts().AsRaw()
 	offset := getBucketOffset(buckets)
@@ -344,9 +358,7 @@ func explicitHistogramToCustomBucketsHistogram(p pmetric.HistogramDataPoint, tem
 		h.Sum = math.Float64frombits(value.StaleNaN)
 		h.Count = value.StaleNaN
 	} else {
-		if p.HasSum() {
-			h.Sum = p.Sum()
-		}
+		h.Sum = p.Sum()
 		h.Count = p.Count()
 		if p.Count() == 0 && h.Sum != 0 {
 			annots.Add(newCategorizedWarningf(WarningCategoryHistogramZeroCountNonZeroSum, "histogram data point has zero count, but non-zero sum: %f", h.Sum))
