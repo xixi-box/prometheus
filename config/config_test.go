@@ -2073,6 +2073,19 @@ func TestOTLPSanitizeResourceAttributes(t *testing.T) {
 		_, err := LoadFile(filepath.Join("testdata", "otlp_ignore_resource_attributes_without_promote_all.bad.yml"), false, promslog.NewNopLogger())
 		require.ErrorContains(t, err, `'ignore_resource_attributes' cannot be configured unless 'promote_all_resource_attributes' is true`)
 	})
+
+	for _, tc := range []struct {
+		field, value string
+	}{
+		{field: "promote_resource_attributes", value: "[]"},
+		{field: "promote_all_resource_attributes", value: "false"},
+		{field: "ignore_resource_attributes", value: "[]"},
+	} {
+		t.Run("resource_constant_labels conflicts with "+tc.field, func(t *testing.T) {
+			_, err := Load(fmt.Sprintf("otlp:\n  resource_constant_labels: {}\n  %s: %s\n", tc.field, tc.value), promslog.NewNopLogger())
+			require.ErrorContains(t, err, fmt.Sprintf("'resource_constant_labels' and '%s' cannot be configured simultaneously", tc.field))
+		})
+	}
 }
 
 func TestOTLPAllowServiceNameInTargetInfo(t *testing.T) {

@@ -1814,6 +1814,7 @@ func getGoGC() int {
 
 // OTLPConfig is the configuration for writing to the OTLP endpoint.
 type OTLPConfig struct {
+	ResourceConstantLabels            *ResourceConstantLabels                  `yaml:"resource_constant_labels,omitempty"`
 	PromoteAllResourceAttributes      bool                                     `yaml:"promote_all_resource_attributes,omitempty"`
 	PromoteResourceAttributes         []string                                 `yaml:"promote_resource_attributes,omitempty"`
 	IgnoreResourceAttributes          []string                                 `yaml:"ignore_resource_attributes,omitempty"`
@@ -1841,6 +1842,20 @@ func (c *OTLPConfig) UnmarshalYAML(unmarshal func(any) error) error {
 		return err
 	}
 
+	if c.ResourceConstantLabels != nil {
+		// Check presence as well as value, since false and empty lists are valid legacy settings.
+		var fields map[string]any
+		if err := unmarshal(&fields); err != nil {
+			return err
+		}
+		for _, field := range []string{"promote_resource_attributes", "promote_all_resource_attributes", "ignore_resource_attributes"} {
+			if _, exists := fields[field]; exists {
+				return fmt.Errorf("'resource_constant_labels' and '%s' cannot be configured simultaneously", field)
+			}
+		}
+		return nil
+	}
+
 	if c.PromoteAllResourceAttributes {
 		if len(c.PromoteResourceAttributes) > 0 {
 			return errors.New("'promote_all_resource_attributes' and 'promote_resource_attributes' cannot be configured simultaneously")
@@ -1858,6 +1873,47 @@ func (c *OTLPConfig) UnmarshalYAML(unmarshal func(any) error) error {
 	}
 
 	return nil
+}
+
+// ResourceConstantLabels selects OTLP resource attributes to promote using wildcard patterns.
+type ResourceConstantLabels struct {
+	Included []string `yaml:"included,omitempty"`
+	Excluded []string `yaml:"excluded,omitempty"`
+
+	included, excluded *regexp.Regexp
+}
+
+// UnmarshalYAML implements the yaml.Unmarshaler interface and compiles the patterns.
+func (c *ResourceConstantLabels) UnmarshalYAML(unmarshal func(any) error) error {
+	type plain ResourceConstantLabels
+	if err := unmarshal((*plain)(c)); err != nil {
+		return err
+	}
+	var err error
+	if c.included, err = compileResourceAttributePatterns(c.Included); err != nil {
+		return fmt.Errorf("invalid 'resource_constant_labels.included': %w", err)
+	}
+	if c.excluded, err = compileResourceAttributePatterns(c.Excluded); err != nil {
+		return fmt.Errorf("invalid 'resource_constant_labels.excluded': %w", err)
+	}
+	return nil
+}
+
+// Matches reports whether the original attribute name matches the configured YAML rules.
+func (c *ResourceConstantLabels) Matches(name string) bool {
+	return c.included != nil && c.included.MatchString(name) && (c.excluded == nil || !c.excluded.MatchString(name))
+}
+
+func compileResourceAttributePatterns(patterns []string) (*regexp.Regexp, error) {
+	if len(patterns) == 0 {
+		return nil, nil
+	}
+	wildcards := strings.NewReplacer(`\*`, `.*`, `\?`, `.`)
+	alternatives := make([]string, len(patterns))
+	for i, pattern := range patterns {
+		alternatives[i] = wildcards.Replace(regexp.QuoteMeta(pattern))
+	}
+	return regexp.Compile(`(?s)\A(?:` + strings.Join(alternatives, "|") + `)\z`)
 }
 
 func sanitizeAttributes(attributes []string, adjective string) error {

@@ -37,6 +37,7 @@ import (
 type PromoteResourceAttributes struct {
 	promoteAll bool
 	attrs      map[string]struct{}
+	patterns   *config.ResourceConstantLabels
 }
 
 type Settings struct {
@@ -422,6 +423,9 @@ func (c *PrometheusConverter) FromMetrics(ctx context.Context, md pmetric.Metric
 }
 
 func NewPromoteResourceAttributes(otlpCfg config.OTLPConfig) *PromoteResourceAttributes {
+	if otlpCfg.ResourceConstantLabels != nil {
+		return &PromoteResourceAttributes{patterns: otlpCfg.ResourceConstantLabels}
+	}
 	attrs := otlpCfg.PromoteResourceAttributes
 	if otlpCfg.PromoteAllResourceAttributes {
 		attrs = otlpCfg.IgnoreResourceAttributes
@@ -436,6 +440,14 @@ func NewPromoteResourceAttributes(otlpCfg config.OTLPConfig) *PromoteResourceAtt
 	}
 }
 
+func (s *PromoteResourceAttributes) matches(name string) bool {
+	if s.patterns != nil {
+		return s.patterns.Matches(name)
+	}
+	_, exists := s.attrs[name]
+	return exists != s.promoteAll
+}
+
 // LabelNameBuilder is a function that builds/sanitizes label names.
 type LabelNameBuilder func(string) (string, error)
 
@@ -445,24 +457,9 @@ func (s *PromoteResourceAttributes) addPromotedAttributes(builder *labels.Builde
 		return nil
 	}
 
-	if s.promoteAll {
-		var err error
-		resourceAttributes.Range(func(name string, value pcommon.Value) bool {
-			if _, exists := s.attrs[name]; !exists {
-				var normalized string
-				normalized, err = buildLabelName(name)
-				if err != nil {
-					return false
-				}
-				builder.Set(normalized, value.AsString())
-			}
-			return true
-		})
-		return err
-	}
 	var err error
 	resourceAttributes.Range(func(name string, value pcommon.Value) bool {
-		if _, exists := s.attrs[name]; exists {
+		if s.matches(name) {
 			var normalized string
 			normalized, err = buildLabelName(name)
 			if err != nil {

@@ -35,6 +35,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	"github.com/prometheus/common/model"
+	"github.com/prometheus/common/promslog"
 	"github.com/prometheus/otlptranslator"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/collector/pdata/pcommon"
@@ -260,6 +261,80 @@ func TestOTLPWriteHandler(t *testing.T) {
 			teststorage.RequireEqual(t, expectedSamples, appendable.ResultSamples())
 		})
 	}
+
+	t.Run("resource_constant_labels", func(t *testing.T) {
+		request := pmetricotlp.NewExportRequest()
+		resource := request.Metrics().ResourceMetrics().AppendEmpty()
+		attrs := resource.Resource().Attributes()
+		attrs.PutStr("service.name", "test-service")
+		attrs.PutStr("k8s.cluster.name", "cluster")
+		attrs.PutStr("k8s.cluster.", "empty suffix")
+		attrs.PutStr("k8s.pod.uid", "pod-id")
+		attrs.PutStr("k8s.node.é", "one character")
+		attrs.PutStr("k8s.node.ab", "two characters")
+		attrs.PutStr("K8s.cluster.name", "different case")
+		attrs.PutStr("k8s_cluster_name", "already sanitized")
+		attrs.PutStr("host.name", "host")
+		m := resource.ScopeMetrics().AppendEmpty().Metrics().AppendEmpty()
+		m.SetName("test_gauge")
+		dps := m.SetEmptyGauge().DataPoints()
+		for _, at := range []time.Time{st, ts} {
+			dp := dps.AppendEmpty()
+			dp.SetTimestamp(pcommon.NewTimestampFromTime(at))
+			dp.SetIntValue(1)
+		}
+
+		for _, tc := range []struct {
+			name, cfg string
+			promoted  []string
+		}{
+			{
+				name: "wildcards and exclusions",
+				cfg: "  resource_constant_labels:\n" +
+					"    included: ['k8s.cluster.*', 'k8s.pod.*', 'k8s.node.?', 'host.name']\n" +
+					"    excluded: ['k8s.pod.?id']\n",
+				promoted: []string{"k8s_cluster_name", "cluster", "k8s_cluster_", "empty suffix", "k8s_node__", "one character", "host_name", "host"},
+			},
+			{
+				name:     "explicit promote all with exclusions",
+				cfg:      "  resource_constant_labels: {included: ['*'], excluded: ['k8s*', 'K8s*']}\n",
+				promoted: []string{"host_name", "host", "service_name", "test-service"},
+			},
+			{
+				name: "excluded only promotes nothing",
+				cfg:  "  resource_constant_labels: {excluded: ['k8s.*']}\n",
+			},
+			{
+				name: "empty included promotes nothing",
+				cfg:  "  resource_constant_labels: {included: [], excluded: ['k8s.*']}\n",
+			},
+			{
+				name:     "legacy list matches literally",
+				cfg:      "  promote_resource_attributes: ['k8s.*', 'host.name']\n",
+				promoted: []string{"host_name", "host"},
+			},
+			{
+				name: "default promotes nothing",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cfg, err := config.Load("otlp:\n"+tc.cfg, promslog.NewNopLogger())
+				require.NoError(t, err)
+				cfg, err = config.Load(cfg.String(), promslog.NewNopLogger())
+				require.NoError(t, err)
+				appendable := handleOTLP(t, request, cfg.OTLPConfig, OTLPOptions{})
+				ss := appendable.ResultSamples()
+				require.Len(t, ss, 4)
+				want := labels.FromStrings(append([]string{labels.MetricName, "test_gauge", "job", "test-service"}, tc.promoted...)...)
+				require.Equal(t, want, ss[0].L)
+				require.Equal(t, want, ss[1].L)
+				for _, s := range ss[2:] {
+					require.Equal(t, "target_info", s.L.Get(labels.MetricName))
+					require.Equal(t, "pod-id", s.L.Get("k8s_pod_uid"))
+				}
+			})
+		}
+	})
 
 	t.Run("translation warnings metric", func(t *testing.T) {
 		newExporter := func() *rwExporter {

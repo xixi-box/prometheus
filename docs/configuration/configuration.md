@@ -276,6 +276,18 @@ remote_write:
 # Settings related to the OTLP receiver feature.
 # See https://prometheus.io/docs/guides/opentelemetry/ for best practices.
 otlp:
+  # Promote resource attributes whose original OTLP keys match an included
+  # pattern and do not match any excluded pattern. Patterns are case-sensitive:
+  # '*' matches zero or more characters and '?' matches one character. All other
+  # characters are literal; there is no escape syntax for '*' or '?'.
+  # Omitted or empty 'included' promotes nothing. Use included: ['*'] to
+  # explicitly promote all attributes except those excluded.
+  # Broad patterns can promote high-cardinality attributes, increasing series
+  # churn and memory usage. Promotion does not filter the target_info metric.
+  # This block cannot be combined with the three legacy promotion settings below.
+  resource_constant_labels:
+    [ included: [<string>, ...] | default = [] ]
+    [ excluded: [<string>, ...] | default = [] ]
   # Promote specific list of resource attributes to labels.
   # It cannot be configured simultaneously with 'promote_all_resource_attributes: true'.
   [ promote_resource_attributes: [<string>, ...] | default = [ ] ]
