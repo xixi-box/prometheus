@@ -290,6 +290,13 @@ scrape_configs:
       #    regex: ([^:]+)(?::\d+)?;(\d+)
       #    replacement: $1:$2
       #    target_label: __address__
+      #
+      # Drop pods in a terminal phase. A retained Completed or Failed pod can
+      # still point to an IP that Kubernetes has reassigned to a new pod, which
+      # would scrape the new pod with the old pod's labels.
+      - source_labels: [__meta_kubernetes_pod_phase]
+        regex: Succeeded|Failed
+        action: drop
       - action: labelmap
         regex: __meta_kubernetes_pod_label_(.+)
       - source_labels: [__meta_kubernetes_namespace]
