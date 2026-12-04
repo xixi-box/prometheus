@@ -24,7 +24,6 @@ import (
 	"log"
 	"math"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -411,7 +410,7 @@ func (c *PrometheusConverter) addHistogramDataPoints(
 			if pt.Flags().NoRecordedValue() {
 				val = math.Float64frombits(value.StaleNaN)
 			}
-			boundStr := strconv.FormatFloat(bound, 'f', -1, 64)
+			boundStr := labels.FormatOpenMetricsFloat(bound)
 			bucketLabels := c.addLabels(bucketMetricName, baseLabels, leStr, boundStr)
 			if _, err := c.appender.Append(0, bucketLabels, startTimestamp, timestamp, val, nil, nil, appOpts); err != nil {
 				return err
@@ -603,7 +602,7 @@ func (c *PrometheusConverter) addSummaryDataPoints(
 			if pt.Flags().NoRecordedValue() {
 				val = math.Float64frombits(value.StaleNaN)
 			}
-			percentileStr := strconv.FormatFloat(qt.Quantile(), 'f', -1, 64)
+			percentileStr := labels.FormatOpenMetricsFloat(qt.Quantile())
 			qtlabels := c.addLabels(appOpts.MetricFamilyName, baseLabels, quantileStr, percentileStr)
 			if _, err := c.appender.Append(0, qtlabels, startTimestamp, timestamp, val, nil, nil, appOpts); err != nil {
 				return err

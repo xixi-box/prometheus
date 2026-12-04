@@ -575,7 +575,7 @@ func TestFromMetrics(t *testing.T) {
 					},
 					{
 						MF: "classic_hist", M: metadata.Metadata{Type: model.MetricTypeHistogram},
-						L: labels.FromStrings("__name__", "classic_hist_bucket", "le", "1"),
+						L: labels.FromStrings("__name__", "classic_hist_bucket", "le", "1.0"),
 						T: tsMs, V: 1,
 					},
 					{
@@ -1251,6 +1251,95 @@ func TestFromMetrics(t *testing.T) {
 	})
 }
 
+func TestFromMetricsClassicHistogramAndSummaryLabels(t *testing.T) {
+	ts := pcommon.NewTimestampFromTime(time.Unix(100, 0))
+	request := pmetricotlp.NewExportRequest()
+	metrics := request.Metrics().ResourceMetrics().AppendEmpty().ScopeMetrics().AppendEmpty().Metrics()
+
+	histogram := metrics.AppendEmpty()
+	histogram.SetName("classic_hist")
+	histogram.SetEmptyHistogram().SetAggregationTemporality(pmetric.AggregationTemporalityCumulative)
+	hdp := histogram.Histogram().DataPoints().AppendEmpty()
+	hdp.SetTimestamp(ts)
+	hdp.SetCount(4)
+	hdp.BucketCounts().FromRaw([]uint64{1, 2, 1})
+	hdp.ExplicitBounds().FromRaw([]float64{0.00001, 1})
+
+	summary := metrics.AppendEmpty()
+	summary.SetName("test_summary")
+	summary.SetEmptySummary()
+	sdp := summary.Summary().DataPoints().AppendEmpty()
+	sdp.SetTimestamp(ts)
+	sdp.SetCount(3)
+	sdp.SetSum(3)
+	for _, q := range []struct {
+		quantile float64
+		value    float64
+	}{{0, 1}, {0.5, 1}, {1, 1}} {
+		qv := sdp.QuantileValues().AppendEmpty()
+		qv.SetQuantile(q.quantile)
+		qv.SetValue(q.value)
+	}
+
+	appTest := teststorage.NewAppendable()
+	app := appTest.AppenderV2(t.Context())
+	converter := NewPrometheusConverter(app)
+	annots, err := converter.FromMetrics(context.Background(), request.Metrics(), Settings{ConvertHistogramsToNHCB: false})
+	require.NoError(t, err)
+	require.Empty(t, annots)
+	require.NoError(t, app.Commit())
+
+	tsMs := ts.AsTime().UnixMilli()
+	want := []sample{
+		{
+			MF: "classic_hist", M: metadata.Metadata{Type: model.MetricTypeHistogram},
+			L: labels.FromStrings("__name__", "classic_hist_count"),
+			T: tsMs, V: 4,
+		},
+		{
+			MF: "classic_hist", M: metadata.Metadata{Type: model.MetricTypeHistogram},
+			L: labels.FromStrings("__name__", "classic_hist_bucket", "le", "1e-05"),
+			T: tsMs, V: 1,
+		},
+		{
+			MF: "classic_hist", M: metadata.Metadata{Type: model.MetricTypeHistogram},
+			L: labels.FromStrings("__name__", "classic_hist_bucket", "le", "1.0"),
+			T: tsMs, V: 3,
+		},
+		{
+			MF: "classic_hist", M: metadata.Metadata{Type: model.MetricTypeHistogram},
+			L: labels.FromStrings("__name__", "classic_hist_bucket", "le", "+Inf"),
+			T: tsMs, V: 4,
+		},
+		{
+			MF: "test_summary", M: metadata.Metadata{Type: model.MetricTypeSummary},
+			L: labels.FromStrings("__name__", "test_summary_sum"),
+			T: tsMs, V: 3,
+		},
+		{
+			MF: "test_summary", M: metadata.Metadata{Type: model.MetricTypeSummary},
+			L: labels.FromStrings("__name__", "test_summary_count"),
+			T: tsMs, V: 3,
+		},
+		{
+			MF: "test_summary", M: metadata.Metadata{Type: model.MetricTypeSummary},
+			L: labels.FromStrings("__name__", "test_summary", "quantile", "0.0"),
+			T: tsMs, V: 1,
+		},
+		{
+			MF: "test_summary", M: metadata.Metadata{Type: model.MetricTypeSummary},
+			L: labels.FromStrings("__name__", "test_summary", "quantile", "0.5"),
+			T: tsMs, V: 1,
+		},
+		{
+			MF: "test_summary", M: metadata.Metadata{Type: model.MetricTypeSummary},
+			L: labels.FromStrings("__name__", "test_summary", "quantile", "1.0"),
+			T: tsMs, V: 1,
+		},
+	}
+	teststorage.RequireEqual(t, want, appTest.ResultSamples())
+}
+
 func TestTemporality(t *testing.T) {
 	ts := time.Unix(100, 0)
 
@@ -1619,7 +1708,7 @@ func createPromClassicHistogramSeries(name string, ts time.Time, typ model.Metri
 		},
 		{
 			MF: name,
-			L:  labels.FromStrings("__name__", name+"_bucket", "le", "1", "test_label", "test_value"),
+			L:  labels.FromStrings("__name__", name+"_bucket", "le", "1.0", "test_label", "test_value"),
 			T:  ts.UnixMilli(),
 			V:  10,
 			M: metadata.Metadata{
@@ -1628,7 +1717,7 @@ func createPromClassicHistogramSeries(name string, ts time.Time, typ model.Metri
 		},
 		{
 			MF: name,
-			L:  labels.FromStrings("__name__", name+"_bucket", "le", "2", "test_label", "test_value"),
+			L:  labels.FromStrings("__name__", name+"_bucket", "le", "2.0", "test_label", "test_value"),
 			T:  ts.UnixMilli(),
 			V:  20,
 			M: metadata.Metadata{

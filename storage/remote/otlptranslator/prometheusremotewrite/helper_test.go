@@ -1115,6 +1115,80 @@ func TestPrometheusConverter_AddSummaryDataPoints(t *testing.T) {
 			},
 		},
 		{
+			name: "summary quantiles use OpenMetrics float formatting",
+			metric: func() pmetric.Metric {
+				metric := pmetric.NewMetric()
+				metric.SetName("test_summary")
+				metric.SetEmptySummary()
+
+				dp := metric.Summary().DataPoints().AppendEmpty()
+				dp.SetTimestamp(ts)
+				dp.SetCount(3)
+				dp.SetSum(3)
+				dp.QuantileValues().EnsureCapacity(3)
+				zero := dp.QuantileValues().AppendEmpty()
+				zero.SetQuantile(0)
+				zero.SetValue(1)
+				half := dp.QuantileValues().AppendEmpty()
+				half.SetQuantile(0.5)
+				half.SetValue(1)
+				one := dp.QuantileValues().AppendEmpty()
+				one.SetQuantile(1)
+				one.SetValue(1)
+
+				return metric
+			},
+			scope:        defaultScope,
+			promoteScope: false,
+			want: func() []sample {
+				return []sample{
+					{
+						MF: "test_summary",
+						L: labels.FromStrings(
+							model.MetricNameLabel, "test_summary"+sumStr,
+						),
+						T: convertTimeStamp(ts),
+						V: 3,
+					},
+					{
+						MF: "test_summary",
+						L: labels.FromStrings(
+							model.MetricNameLabel, "test_summary"+countStr,
+						),
+						T: convertTimeStamp(ts),
+						V: 3,
+					},
+					{
+						MF: "test_summary",
+						L: labels.FromStrings(
+							model.MetricNameLabel, "test_summary",
+							quantileStr, "0.0",
+						),
+						T: convertTimeStamp(ts),
+						V: 1,
+					},
+					{
+						MF: "test_summary",
+						L: labels.FromStrings(
+							model.MetricNameLabel, "test_summary",
+							quantileStr, "0.5",
+						),
+						T: convertTimeStamp(ts),
+						V: 1,
+					},
+					{
+						MF: "test_summary",
+						L: labels.FromStrings(
+							model.MetricNameLabel, "test_summary",
+							quantileStr, "1.0",
+						),
+						T: convertTimeStamp(ts),
+						V: 1,
+					},
+				}
+			},
+		},
+		{
 			name: "summary without start time and without scope promotion and some quantiles",
 			metric: func() pmetric.Metric {
 				metric := pmetric.NewMetric()
@@ -1345,6 +1419,61 @@ func TestPrometheusConverter_AddHistogramDataPoints(t *testing.T) {
 			},
 		},
 		{
+			name: "histogram bounds use OpenMetrics float formatting",
+			metric: func() pmetric.Metric {
+				metric := pmetric.NewMetric()
+				metric.SetName("test_hist")
+				metric.SetEmptyHistogram().SetAggregationTemporality(pmetric.AggregationTemporalityCumulative)
+
+				pt := metric.Histogram().DataPoints().AppendEmpty()
+				pt.SetTimestamp(ts)
+				pt.SetCount(4)
+				pt.BucketCounts().FromRaw([]uint64{1, 2, 1})
+				pt.ExplicitBounds().FromRaw([]float64{0.00001, 1})
+
+				return metric
+			},
+			want: func() []sample {
+				return []sample{
+					{
+						MF: "test_hist",
+						L: labels.FromStrings(
+							model.MetricNameLabel, "test_hist"+countStr,
+						),
+						T: convertTimeStamp(ts),
+						V: 4,
+					},
+					{
+						MF: "test_hist",
+						L: labels.FromStrings(
+							model.MetricNameLabel, "test_hist"+bucketStr,
+							model.BucketLabel, "1e-05",
+						),
+						T: convertTimeStamp(ts),
+						V: 1,
+					},
+					{
+						MF: "test_hist",
+						L: labels.FromStrings(
+							model.MetricNameLabel, "test_hist"+bucketStr,
+							model.BucketLabel, "1.0",
+						),
+						T: convertTimeStamp(ts),
+						V: 3,
+					},
+					{
+						MF: "test_hist",
+						L: labels.FromStrings(
+							model.MetricNameLabel, "test_hist"+bucketStr,
+							model.BucketLabel, "+Inf",
+						),
+						T: convertTimeStamp(ts),
+						V: 4,
+					},
+				}
+			},
+		},
+		{
 			name: "histogram with exemplars out of timestamp order",
 			metric: func() pmetric.Metric {
 				metric := pmetric.NewMetric()
@@ -1385,7 +1514,7 @@ func TestPrometheusConverter_AddHistogramDataPoints(t *testing.T) {
 						MF: "test_hist",
 						L: labels.FromStrings(
 							model.MetricNameLabel, "test_hist_bucket",
-							model.BucketLabel, "5",
+							model.BucketLabel, "5.0",
 						),
 						T: newer,
 						V: 2,
@@ -1452,7 +1581,7 @@ func TestPrometheusConverter_AddHistogramDataPoints(t *testing.T) {
 						MF: "test_hist",
 						L: labels.FromStrings(
 							model.MetricNameLabel, "test_hist"+bucketStr,
-							model.BucketLabel, "1",
+							model.BucketLabel, "1.0",
 						),
 						T: convertTimeStamp(ts),
 						V: 5,
@@ -1461,7 +1590,7 @@ func TestPrometheusConverter_AddHistogramDataPoints(t *testing.T) {
 						MF: "test_hist",
 						L: labels.FromStrings(
 							model.MetricNameLabel, "test_hist"+bucketStr,
-							model.BucketLabel, "2",
+							model.BucketLabel, "2.0",
 						),
 						T: convertTimeStamp(ts),
 						V: 15,
@@ -1519,7 +1648,7 @@ func TestPrometheusConverter_AddHistogramDataPoints(t *testing.T) {
 						MF: "test_hist",
 						L: labels.FromStrings(
 							model.MetricNameLabel, "test_hist"+bucketStr,
-							model.BucketLabel, "1",
+							model.BucketLabel, "1.0",
 						),
 						T: convertTimeStamp(ts),
 						V: 5,
@@ -1528,7 +1657,7 @@ func TestPrometheusConverter_AddHistogramDataPoints(t *testing.T) {
 						MF: "test_hist",
 						L: labels.FromStrings(
 							model.MetricNameLabel, "test_hist"+bucketStr,
-							model.BucketLabel, "2",
+							model.BucketLabel, "2.0",
 						),
 						T: convertTimeStamp(ts),
 						V: 15,
@@ -1586,7 +1715,7 @@ func TestPrometheusConverter_AddHistogramDataPoints(t *testing.T) {
 						MF: "test_hist",
 						L: labels.FromStrings(
 							model.MetricNameLabel, "test_hist"+bucketStr,
-							model.BucketLabel, "1",
+							model.BucketLabel, "1.0",
 						),
 						T: convertTimeStamp(ts),
 						V: 5,
@@ -1595,7 +1724,7 @@ func TestPrometheusConverter_AddHistogramDataPoints(t *testing.T) {
 						MF: "test_hist",
 						L: labels.FromStrings(
 							model.MetricNameLabel, "test_hist"+bucketStr,
-							model.BucketLabel, "2",
+							model.BucketLabel, "2.0",
 						),
 						T: convertTimeStamp(ts),
 						V: 15,
@@ -1718,7 +1847,7 @@ func TestAddHistogramDataPoints_ExemplarLeakAcrossDataPoints(t *testing.T) {
 		// le=100 bucket: no exemplars (exemplar value 200 > 100).
 		{
 			MF: "test_hist",
-			L:  labels.FromStrings(model.MetricNameLabel, "test_hist_bucket", model.BucketLabel, "100"),
+			L:  labels.FromStrings(model.MetricNameLabel, "test_hist_bucket", model.BucketLabel, "100.0"),
 			T:  tsMs, ST: tsMs, V: 7,
 		},
 		// le=+Inf bucket: gets the exemplar.
@@ -1744,7 +1873,7 @@ func TestAddHistogramDataPoints_ExemplarLeakAcrossDataPoints(t *testing.T) {
 		// le=100 bucket: no exemplars.
 		{
 			MF: "test_hist",
-			L:  labels.FromStrings(model.MetricNameLabel, "test_hist_bucket", model.BucketLabel, "100"),
+			L:  labels.FromStrings(model.MetricNameLabel, "test_hist_bucket", model.BucketLabel, "100.0"),
 			T:  tsMs, ST: tsMs, V: 14,
 		},
 		// le=+Inf bucket: no exemplars.
