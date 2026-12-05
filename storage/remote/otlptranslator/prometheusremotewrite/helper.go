@@ -512,49 +512,37 @@ func isOverriddenByTraceContext(key string, hasTraceID, hasSpanID bool) bool {
 	return (hasTraceID && key == traceIDKey) || (hasSpanID && key == spanIDKey)
 }
 
-// findMinAndMaxTimestamps returns the minimum of minTimestamp and the earliest timestamp in metric and
-// the maximum of maxTimestamp and the latest timestamp in metric, respectively.
-func findMinAndMaxTimestamps(metric pmetric.Metric, minTimestamp, maxTimestamp pcommon.Timestamp) (pcommon.Timestamp, pcommon.Timestamp) {
+// addTimestamps adds the timestamps of all data points in metric to timestamps.
+func addTimestamps(metric pmetric.Metric, timestamps map[pcommon.Timestamp]struct{}) {
 	// handle individual metric based on type
 	//exhaustive:enforce
 	switch metric.Type() {
 	case pmetric.MetricTypeGauge:
 		dataPoints := metric.Gauge().DataPoints()
 		for x := 0; x < dataPoints.Len(); x++ {
-			ts := dataPoints.At(x).Timestamp()
-			minTimestamp = min(minTimestamp, ts)
-			maxTimestamp = max(maxTimestamp, ts)
+			timestamps[dataPoints.At(x).Timestamp()] = struct{}{}
 		}
 	case pmetric.MetricTypeSum:
 		dataPoints := metric.Sum().DataPoints()
 		for x := 0; x < dataPoints.Len(); x++ {
-			ts := dataPoints.At(x).Timestamp()
-			minTimestamp = min(minTimestamp, ts)
-			maxTimestamp = max(maxTimestamp, ts)
+			timestamps[dataPoints.At(x).Timestamp()] = struct{}{}
 		}
 	case pmetric.MetricTypeHistogram:
 		dataPoints := metric.Histogram().DataPoints()
 		for x := 0; x < dataPoints.Len(); x++ {
-			ts := dataPoints.At(x).Timestamp()
-			minTimestamp = min(minTimestamp, ts)
-			maxTimestamp = max(maxTimestamp, ts)
+			timestamps[dataPoints.At(x).Timestamp()] = struct{}{}
 		}
 	case pmetric.MetricTypeExponentialHistogram:
 		dataPoints := metric.ExponentialHistogram().DataPoints()
 		for x := 0; x < dataPoints.Len(); x++ {
-			ts := dataPoints.At(x).Timestamp()
-			minTimestamp = min(minTimestamp, ts)
-			maxTimestamp = max(maxTimestamp, ts)
+			timestamps[dataPoints.At(x).Timestamp()] = struct{}{}
 		}
 	case pmetric.MetricTypeSummary:
 		dataPoints := metric.Summary().DataPoints()
 		for x := 0; x < dataPoints.Len(); x++ {
-			ts := dataPoints.At(x).Timestamp()
-			minTimestamp = min(minTimestamp, ts)
-			maxTimestamp = max(maxTimestamp, ts)
+			timestamps[dataPoints.At(x).Timestamp()] = struct{}{}
 		}
 	}
-	return minTimestamp, maxTimestamp
 }
 
 func (c *PrometheusConverter) addSummaryDataPoints(
@@ -630,7 +618,7 @@ func (c *PrometheusConverter) addLabels(name string, baseLabels labels.Labels, e
 }
 
 // addResourceTargetInfo converts the resource to the target info metric.
-func (c *PrometheusConverter) addResourceTargetInfo(resource pcommon.Resource, settings Settings, earliestTimestamp, latestTimestamp time.Time) error {
+func (c *PrometheusConverter) addResourceTargetInfo(resource pcommon.Resource, settings Settings, timestamps map[pcommon.Timestamp]struct{}) error {
 	if settings.DisableTargetInfo {
 		return nil
 	}
@@ -697,22 +685,22 @@ func (c *PrometheusConverter) addResourceTargetInfo(resource pcommon.Resource, s
 		return nil
 	}
 
-	// Generate target_info samples starting at earliestTimestamp and ending at latestTimestamp,
-	// with a sample at every interval between them.
-	// Use an interval corresponding to half of the lookback delta, to ensure that target_info samples are found
-	// for the entirety of the relevant period.
-	if settings.LookbackDelta == 0 {
-		settings.LookbackDelta = defaultLookbackDelta
-	}
-	interval := settings.LookbackDelta / 2
-
+	// Generate target_info samples at the timestamps of the resource's data
+	// points, so that target_info is found for every corresponding metric
+	// sample without filling large gaps between them.
 	// Deduplicate target_info samples with the same labelset and timestamp across
 	// multiple resources in the same batch.
 	labelsHash := lbls.Hash()
 
+	sortedTimestamps := make([]pcommon.Timestamp, 0, len(timestamps))
+	for timestamp := range timestamps {
+		sortedTimestamps = append(sortedTimestamps, timestamp)
+	}
+	slices.Sort(sortedTimestamps)
+
 	var key targetInfoKey
-	for timestamp := earliestTimestamp; timestamp.Before(latestTimestamp); timestamp = timestamp.Add(interval) {
-		timestampMs := timestamp.UnixMilli()
+	for _, timestamp := range sortedTimestamps {
+		timestampMs := timestamp.AsTime().UnixMilli()
 		key = targetInfoKey{
 			labelsHash: labelsHash,
 			timestamp:  timestampMs,
@@ -729,19 +717,7 @@ func (c *PrometheusConverter) addResourceTargetInfo(resource pcommon.Resource, s
 		}
 	}
 
-	// Append the final sample at latestTimestamp.
-	finalTimestampMs := latestTimestamp.UnixMilli()
-	key = targetInfoKey{
-		labelsHash: labelsHash,
-		timestamp:  finalTimestampMs,
-	}
-	if _, exists := c.seenTargetInfo[key]; exists {
-		return nil
-	}
-
-	c.seenTargetInfo[key] = struct{}{}
-	_, err = c.appender.Append(0, lbls, 0, finalTimestampMs, 1.0, nil, nil, appOpts)
-	return err
+	return nil
 }
 
 // convertTimeStamp converts OTLP timestamp in ns to timestamp in ms.

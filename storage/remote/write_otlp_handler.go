@@ -47,7 +47,6 @@ type OTLPOptions struct {
 	// We're in an early phase of implementing delta support (proposal: https://github.com/prometheus/proposals/pull/48/)
 	NativeDelta bool
 	// LookbackDelta is the query lookback delta.
-	// Used to calculate the target_info sample timestamp interval.
 	LookbackDelta time.Duration
 	// Add type and unit labels to the metrics.
 	EnableTypeAndUnitLabels bool

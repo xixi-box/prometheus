@@ -19,7 +19,6 @@ package prometheusremotewrite
 import (
 	"context"
 	"errors"
-	"math"
 	"time"
 
 	"github.com/prometheus/otlptranslator"
@@ -271,10 +270,9 @@ func (c *PrometheusConverter) FromMetrics(ctx context.Context, md pmetric.Metric
 			continue
 		}
 
-		// keep track of the earliest and latest timestamp in the ResourceMetrics for
-		// use with the "target" info metric
-		earliestTimestamp := pcommon.Timestamp(math.MaxUint64)
-		latestTimestamp := pcommon.Timestamp(0)
+		// Keep track of all data point timestamps in the ResourceMetrics for
+		// use with the "target" info metric.
+		timestamps := make(map[pcommon.Timestamp]struct{})
 		for j := range scopeMetricsSlice.Len() {
 			scopeMetrics := scopeMetricsSlice.At(j)
 			scope := newScopeFromScopeMetrics(scopeMetrics)
@@ -293,7 +291,7 @@ func (c *PrometheusConverter) FromMetrics(ctx context.Context, md pmetric.Metric
 				}
 
 				metric := metricSlice.At(k)
-				earliestTimestamp, latestTimestamp = findMinAndMaxTimestamps(metric, earliestTimestamp, latestTimestamp)
+				addTimestamps(metric, timestamps)
 				temporality, hasTemporality, err := aggregationTemporality(metric)
 				if err != nil {
 					errs = errors.Join(errs, err)
@@ -417,10 +415,10 @@ func (c *PrometheusConverter) FromMetrics(ctx context.Context, md pmetric.Metric
 				}
 			}
 		}
-		if earliestTimestamp < pcommon.Timestamp(math.MaxUint64) {
+		if len(timestamps) > 0 {
 			// We have at least one metric sample for this resource.
 			// Generate a corresponding target_info series.
-			if err := c.addResourceTargetInfo(resource, settings, earliestTimestamp.AsTime(), latestTimestamp.AsTime()); err != nil {
+			if err := c.addResourceTargetInfo(resource, settings, timestamps); err != nil {
 				errs = errors.Join(errs, err)
 			}
 		}

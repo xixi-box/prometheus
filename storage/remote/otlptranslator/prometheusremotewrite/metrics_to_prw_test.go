@@ -752,7 +752,7 @@ func TestFromMetrics(t *testing.T) {
 		require.Empty(t, ws)
 	})
 
-	t.Run("target_info's samples starts at the earliest metric sample timestamp and ends at the latest sample timestamp of the corresponding resource, with one sample every lookback delta/2 timestamps between", func(t *testing.T) {
+	t.Run("target_info has one sample per distinct metric sample timestamp", func(t *testing.T) {
 		request := pmetricotlp.NewExportRequest()
 		rm := request.Metrics().ResourceMetrics().AppendEmpty()
 		generateAttributes(rm.Resource().Attributes(), "resource", 5)
@@ -800,10 +800,9 @@ func TestFromMetrics(t *testing.T) {
 		require.NoError(t, app.Commit())
 
 		got := appTest.ResultSamples()
-		require.Len(t, got, 22)
+		require.Len(t, got, 24)
 
-		// There should be a target_info sample at the earliest metric timestamp, then two spaced lookback delta/2 apart,
-		// then one at the latest metric timestamp.
+		// There should be a target_info sample for every distinct metric sample timestamp.
 		targetInfoLabels := labels.FromStrings(
 			"__name__", "target_info",
 			"instance", "id1234",
@@ -818,7 +817,7 @@ func TestFromMetrics(t *testing.T) {
 			Type: model.MetricTypeGauge,
 			Help: "Target metadata",
 		}
-		teststorage.RequireEqual(t, []sample{
+		wantTargetInfo := []sample{
 			{
 				MF: "target_info",
 				V:  1,
@@ -829,7 +828,21 @@ func TestFromMetrics(t *testing.T) {
 			{
 				MF: "target_info",
 				V:  1,
+				T:  ts.AsTime().Add(defaultLookbackDelta / 4).UnixMilli(),
+				L:  targetInfoLabels,
+				M:  targetInfoMeta,
+			},
+			{
+				MF: "target_info",
+				V:  1,
 				T:  ts.AsTime().Add(defaultLookbackDelta / 2).UnixMilli(),
+				L:  targetInfoLabels,
+				M:  targetInfoMeta,
+			},
+			{
+				MF: "target_info",
+				V:  1,
+				T:  ts.AsTime().Add(defaultLookbackDelta * 3 / 4).UnixMilli(),
 				L:  targetInfoLabels,
 				M:  targetInfoMeta,
 			},
@@ -847,7 +860,76 @@ func TestFromMetrics(t *testing.T) {
 				L:  targetInfoLabels,
 				M:  targetInfoMeta,
 			},
-		}, got[len(got)-4:])
+		}
+		teststorage.RequireEqual(t, wantTargetInfo, got[len(got)-6:])
+	})
+
+	t.Run("target_info does not fill large gaps between metric samples", func(t *testing.T) {
+		request := pmetricotlp.NewExportRequest()
+		rm := request.Metrics().ResourceMetrics().AppendEmpty()
+		// A non-identifying resource attribute makes target_info useful, so it is emitted.
+		rm.Resource().Attributes().PutStr("service.name", "svc")
+		rm.Resource().Attributes().PutStr("os.type", "linux")
+
+		m := rm.ScopeMetrics().AppendEmpty().Metrics().AppendEmpty()
+		m.SetEmptyGauge()
+		m.SetName("demo_gauge")
+		point := m.Gauge().DataPoints().AppendEmpty()
+		firstTimestamp := pcommon.NewTimestampFromTime(time.Now().Add(-90 * 24 * time.Hour))
+		point.SetTimestamp(firstTimestamp)
+		point.SetDoubleValue(1)
+		lastTimestamp := pcommon.NewTimestampFromTime(time.Now())
+		point = m.Gauge().DataPoints().AppendEmpty()
+		point.SetTimestamp(lastTimestamp)
+		point.SetDoubleValue(2)
+
+		appTest := teststorage.NewAppendable()
+		app := appTest.AppenderV2(t.Context())
+		converter := NewPrometheusConverter(app)
+		annots, err := converter.FromMetrics(
+			context.Background(),
+			request.Metrics(),
+			Settings{LookbackDelta: defaultLookbackDelta},
+		)
+		require.NoError(t, err)
+		require.Empty(t, annots)
+		require.NoError(t, app.Commit())
+
+		var targetInfoSamples []sample
+		for _, s := range appTest.ResultSamples() {
+			if s.L.Get(labels.MetricName) == "target_info" {
+				targetInfoSamples = append(targetInfoSamples, s)
+			}
+		}
+		require.Equal(t, 2, len(targetInfoSamples), "target_info should have one sample per distinct data point timestamp")
+
+		targetInfoLabels := labels.FromStrings(
+			"__name__", "target_info",
+			"job", "svc",
+			"os_type", "linux",
+		)
+		targetInfoMeta := metadata.Metadata{
+			Type: model.MetricTypeGauge,
+			Help: "Target metadata",
+		}
+		// Only the two data point timestamps should get a target_info sample,
+		// not one sample every lookback delta/2 across the 90 day gap.
+		teststorage.RequireEqual(t, []sample{
+			{
+				MF: "target_info",
+				V:  1,
+				T:  firstTimestamp.AsTime().UnixMilli(),
+				L:  targetInfoLabels,
+				M:  targetInfoMeta,
+			},
+			{
+				MF: "target_info",
+				V:  1,
+				T:  lastTimestamp.AsTime().UnixMilli(),
+				L:  targetInfoLabels,
+				M:  targetInfoMeta,
+			},
+		}, targetInfoSamples)
 	})
 
 	t.Run("target_info deduplication across multiple resources with same labels", func(t *testing.T) {

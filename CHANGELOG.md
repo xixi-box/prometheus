@@ -1,6 +1,7 @@
 # Changelog
 
 ## main / unreleased
+- [BUGFIX] OTLP: Generate `target_info` samples only at the timestamps of ingested data points, instead of every lookback delta/2 across large gaps. #20726
 
 ## 3.17.0-rc.0 / 2026-11-30
 - [SECURITY] Build: Bump Go to 1.26.10 (CVE-2026-111943). #20156
